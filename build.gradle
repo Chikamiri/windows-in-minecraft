@@ -19,7 +19,7 @@ loom {
 	runs {
 		client {
 			// This is a debug world so we can test the mod quicker.
-			programArgs '--quickPlaySingleplayer', 'a simpler world'
+			programArgs '--quickPlaySingleplayer', 'New World'
 			// FFM calls into native code (capture DLL, user32) need this on Java 25.
 			vmArgs '--enable-native-access=ALL-UNNAMED'
 		}
@@ -46,7 +46,7 @@ tasks.register('configureNative', Exec) {
 	workingDir = nativeSourceDir
 	// Pin the Visual Studio generator. Without -G, CMake may pick Ninja from PATH
 	// (e.g. MinGW), which rejects -A x64 and cannot find MSVC.
-	commandLine 'cmake', '-S', '.', '-B', 'build', '-G', 'Visual Studio 17 2022', '-A', 'x64'
+	commandLine 'cmake', '-S', '.', '-B', 'build', '-G', 'Visual Studio 18 2026', '-A', 'x64'
 }
 
 tasks.register('buildNative', Exec) {

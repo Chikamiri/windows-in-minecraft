@@ -19,6 +19,10 @@ import java.nio.file.StandardCopyOption;
  * The signatures below must match exports.cpp exactly. Every call must run on the
  * client thread. Capture sessions are created with open() and released with close().
  */
+
+/* Nae: Callers serialize all native capture calls through NativeCaptureWorker because
+ * the sessions share a D3D11 context.
+ */
 public final class NativeCapture {
 	private static final String DLL_RESOURCE = "/natives/windows-x64/windowscraft_native.dll";
 	private static final Linker LINKER = Linker.nativeLinker();
@@ -29,6 +33,7 @@ public final class NativeCapture {
 	private static MethodHandle closeWindowHandle;
 	private static MethodHandle pollHandle;
 	private static MethodHandle getSizeHandle;
+	private static MethodHandle getDebugStatsHandle;
 	private static MethodHandle copyRgbaScaledHandle;
 	private static MethodHandle clickHandle;
 
@@ -59,6 +64,8 @@ public final class NativeCapture {
 		closeWindowHandle = bind(lookup, "wc_close", FunctionDescriptor.ofVoid(ValueLayout.ADDRESS));
 		pollHandle = bind(lookup, "wc_poll", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
 		getSizeHandle = bind(lookup, "wc_get_size", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+		getDebugStatsHandle = bind(lookup, "wc_get_debug_stats", FunctionDescriptor.ofVoid(
+				ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
 		copyRgbaScaledHandle = bind(lookup, "wc_copy_rgba_scaled", FunctionDescriptor.of(
 				ValueLayout.JAVA_LONG,
 				ValueLayout.ADDRESS,
@@ -123,6 +130,16 @@ public final class NativeCapture {
 			return (int) getSizeHandle.invokeExact(session, width, height) != 0;
 		} catch (Throwable t) {
 			throw failed("wc_get_size", t);
+		}
+	}
+
+	/** Writes cumulative WGC-frame, mapped-frame and map-failure counts into three 8-byte slots. */
+	public static void getDebugStats(MemorySegment session, MemorySegment wgcFrames,
+			MemorySegment mappedFrames, MemorySegment mapFailures) {
+		try {
+			getDebugStatsHandle.invokeExact(session, wgcFrames, mappedFrames, mapFailures);
+		} catch (Throwable t) {
+			throw failed("wc_get_debug_stats", t);
 		}
 	}
 

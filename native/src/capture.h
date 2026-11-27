@@ -7,8 +7,8 @@
 #include <windows.h>
 
 // Capture core. Knows nothing about Minecraft, Java or any renderer.
-// Pipeline: WGC frame pool -> GPU copy to staging texture -> Map -> RGBA8 CPU buffer.
-// Everything here is single-threaded: call from one thread (the Java render thread).
+	// Pipeline: WGC frame pool -> GPU copy to staging texture -> Map -> RGBA8 CPU buffer.
+	// Everything here is single-threaded: call from the shared Java capture worker.
 namespace wc {
 
 // Creates the shared D3D11 device and the WinRT apartment. Idempotent.
@@ -35,6 +35,7 @@ public:
 
 	uint32_t Width() const;
 	uint32_t Height() const;
+	void DebugStats(uint64_t &framePoolFrames, uint64_t &mappedFrames, uint64_t &mapFailures) const;
 
 	// Box-filters the last frame down to dstWidth x dstHeight and writes RGBA8
 	// (bytes R,G,B,A per pixel) into dst. Returns bytes written, or 0 if there is

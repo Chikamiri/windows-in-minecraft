@@ -20,6 +20,12 @@ public interface WindowBackend extends AutoCloseable {
 	 * Called once per frame during extraction, before the window reads its size.
 	 * Backends that receive frames asynchronously poll here.
 	 */
+
+	/**
+	 * Nae: An asynchronous backend can leave capture polling to its worker and 
+	 * use this hook for client-thread updates.
+	 */
+	
 	default void update() {
 	}
 
@@ -48,9 +54,13 @@ public interface WindowBackend extends AutoCloseable {
 	 * Writes the newest frame as RGBA8 (bytes R, G, B, A per pixel) into dst.
 	 * dst holds exactly width() * height() * 4 bytes.
 	 *
-	 * @return true when dst was written, false when there is no new frame
+	 * @return true when dst was written from a newly completed frame, false when none is ready
 	 */
 	boolean renderFrame(ByteBuffer dst);
+
+	/** Called after renderFrame returned true and the texture upload was issued. */
+	default void frameUploaded() {
+	}
 
 	@Override
 	void close();

@@ -24,6 +24,7 @@ target_compile_definitions(windowscraft_native PRIVATE
   _UNICODE
   WIN32_LEAN_AND_MEAN
   NOMINMAX
+  _SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS
 )
 
 target_compile_options(windowscraft_native PRIVATE

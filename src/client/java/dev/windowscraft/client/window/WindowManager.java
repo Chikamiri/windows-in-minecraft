@@ -77,6 +77,7 @@ public final class WindowManager {
 			window.refresh();
 			if (window.backend().renderFrame(window.texture().pixels())) {
 				window.texture().upload();
+				window.backend().frameUploaded();
 			}
 		}
 	}
