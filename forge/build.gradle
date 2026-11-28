@@ -99,10 +99,9 @@ tasks.register('copyNativeDll', Copy) {
 	into nativeOutputDir.map { it.dir('natives/windows-x64') }
 }
 
-sourceSets.main.resources.srcDir(nativeOutputDir)
 tasks.named('processResources') {
-	dependsOn 'copyNativeDll', 'compileJava'
-	from(layout.buildDirectory.file('tmp/compileJava/windowscraft.refmap.json'))
+	dependsOn 'copyNativeDll'
+	from(nativeOutputDir)
 }
 
 tasks.withType(JavaCompile).configureEach {
