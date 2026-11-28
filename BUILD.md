@@ -2,7 +2,7 @@
 
 Target: Minecraft Java 26.1.2, Fabric Loader 0.19.5, Fabric API 0.155.3+26.1.2, Java 25, Windows 10 1903+ (Windows 11 recommended).
 
-This is a skeleton. It captures one window with Windows Graphics Capture (WGC), copies the frames to the CPU, uploads them to a Minecraft texture, and draws that texture as a HUD quad. Input, resizing, and the in-world quad come later.
+Wincraft captures desktop windows with Windows Graphics Capture (WGC) and renders them as world-space panels. CPU transfer is the default. The launcher also has an experimental GPU interop option for new windows; it copies each WGC frame into a shared D3D11 texture and imports that image into OpenGL with `GL_EXT_memory_object_win32` and keyed-mutex synchronization. Unsupported drivers, incompatible GPUs, failed imports, and capture-size changes fall back to CPU transfer.
 
 ---
 
@@ -13,24 +13,25 @@ This is a skeleton. It captures one window with Windows Graphics Capture (WGC), 
       │  Windows Graphics Capture (WinRT)
       ▼
  native/src/capture.cpp      C++17 + C++/WinRT + D3D11
-      │  GPU copy -> staging texture -> Map (one frame behind) -> RGBA8 buffer
+      ├─ CPU mode: staging texture -> Map -> RGBA mailbox -> Minecraft texture upload
+      └─ GPU mode: shared D3D11 texture -> keyed mutex -> imported OpenGL texture
       ▼
  native/src/exports.cpp      extern "C" functions, __declspec(dllexport)
       │  windowscraft_native.dll  (built by CMake, copied by Gradle)
       ▼
  src/client/.../capture/NativeCapture.java   Java 25 FFM (java.lang.foreign), no JNI headers
       ▼
- src/client/.../capture/WindowCapture.java   one captured window
+ src/client/.../backend/NativeWindowBackend.java
       ▼
- src/client/.../render/CaptureTexture.java   NativeImage + DynamicTexture, native writes into it
+ src/client/.../render/WindowTexture.java   CPU upload texture or imported GL texture
       ▼
- src/client/.../WindowsCraftClient.java      HUD element, GuiGraphicsExtractor.blit(...)
+ src/client/.../render/WindowRenderer.java   world-space textured panel
 ```
 
 Who builds what:
 
 | Step | Tool | Input | Output |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | 1. Configure native | CMake (`native/CMakeLists.txt`) | C++ sources | VS solution in `native/build/` |
 | 2. Build native | MSVC via CMake | C++ sources | `native/build/Release/windowscraft_native.dll` |
 | 3. Copy DLL | Gradle `copyNativeDll` | the DLL | `build/generated/windowscraft-natives/natives/windows-x64/` |
@@ -45,6 +46,7 @@ Gradle runs steps 1 to 3 for you. You do not need to run CMake by hand unless yo
 ## 2. Prerequisites (install once)
 
 ### 2.1 Java 25 (JDK, not JRE)
+
 - Install Temurin 25 (`winget install EclipseAdoptium.Temurin.25.JDK`) or any JDK 25.
 - Set `JAVA_HOME` to the JDK 25 folder and put `%JAVA_HOME%\bin` first in `PATH`.
 - Check: `java -version` must say `25`.
@@ -52,7 +54,9 @@ Gradle runs steps 1 to 3 for you. You do not need to run CMake by hand unless yo
 Gradle and the Minecraft run both use this JDK.
 
 ### 2.2 Visual Studio with C++ (for MSVC and the Windows SDK)
+
 Install **Visual Studio 2022 Build Tools** (or full Visual Studio 2022) with the workload **"Desktop development with C++"**. In the installer details, make sure these are ticked:
+
 - MSVC v143 (x64/x86 build tools)
 - Windows 11 SDK (or Windows 10 SDK 10.0.19041 or newer)
 - C++ CMake tools for Windows
@@ -60,13 +64,15 @@ Install **Visual Studio 2022 Build Tools** (or full Visual Studio 2022) with the
 The Windows SDK already contains the C++/WinRT headers (`winrt/...`) and the `windowsapp.lib` import library that WGC needs. You do **not** need a NuGet package for C++/WinRT.
 
 ### 2.3 CMake 3.21+
+
 - Installed by the VS "C++ CMake tools" option, or `winget install Kitware.CMake`.
 - Check: `cmake --version`. If it is not found, add it to `PATH` (the VS copy is at `...\Microsoft Visual Studio\2022\...\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin`).
 
 ### 2.4 Gradle wrapper files (no global Gradle needed)
+
 The wrapper binaries are not in this skeleton, because they are generated and binary. Get them from the official template:
 
-1. Download the zip of the branch `26.1.2` from https://github.com/FabricMC/fabric-example-mod/archive/refs/heads/26.1.2.zip
+1. Download the zip of the branch `26.1.2` from <https://github.com/FabricMC/fabric-example-mod/archive/refs/heads/26.1.2.zip>
 2. Copy these items from the unzipped folder into `D:\dev\expt\java\windowscraft\`:
    - `gradlew`
    - `gradlew.bat`
@@ -81,7 +87,7 @@ The wrapper uses Gradle 9.7.1. Do not copy the template's `build.gradle`, `setti
 Nothing needs to be installed by hand beyond section 2.
 
 | Dependency | Pulled by | Source | Pinned in |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | Minecraft 26.1.2 (unobfuscated) | Loom | Mojang Maven | `gradle.properties` `minecraft_version` |
 | Fabric Loader 0.19.5 | Gradle | maven.fabricmc.net | `loader_version` |
 | Fabric API 0.155.3+26.1.2 | Gradle | maven.fabricmc.net | `fabric_api_version` |
@@ -98,35 +104,44 @@ The first Gradle run downloads several hundred MB (Minecraft, libraries, decompi
 Open a terminal in `D:\dev\expt\java\windowscraft`.
 
 ### 4.1 Build only the native DLL (fastest way to check C++)
+
 ```bat
 cmake -S native -B native\build -A x64
 cmake --build native\build --config Release
 ```
+
 Expected output file: `native\build\Release\windowscraft_native.dll`.
 
 ### 4.2 Build the whole mod jar (C++ + Java + packaging)
+
 ```bat
 gradlew.bat build
 ```
+
 Runs `configureNative` -> `buildNative` -> `copyNativeDll` -> compile -> jar. The result is `build\libs\windowscraft-0.1.0.jar`. Check that it contains `natives/windows-x64/windowscraft_native.dll`.
 
 ### 4.3 Run Minecraft with the mod
+
 ```bat
 gradlew.bat runClient
 ```
+
 Before starting the game:
+
 1. Open Notepad and leave it visible. The default target is any window whose title contains `Notepad`.
 2. To pick a different window, change `property('windowscraft.target', 'Notepad')` in `build.gradle` (for example `'Visual Studio Code'`), or launch with `-Dwindowscraft.target=...`.
 
 Expected result: in-game, a live copy of the window appears at the top left, under the chat area, 640 px wide.
 
 Expected logs (in the Gradle console):
+
 - `Capturing window matching 'Notepad'`
 - or `No visible window title contains 'Notepad', retrying` every two seconds until a match appears
 
 If the window is minimized, the picture freezes. Restore the window.
 
 ### 4.4 Running the mod outside the dev environment
+
 Launchers need the same JVM flag, or Java prints FFM warnings:
 `--enable-native-access=ALL-UNNAMED`
 Add it in the launcher's JVM arguments, and set `-Dwindowscraft.target=...` the same way.
@@ -166,7 +181,7 @@ The split matches the earlier advice. `native/src/capture.*` knows nothing about
 ## 6. Troubleshooting
 
 | Symptom | Likely cause | Fix |
-|---|---|---|
+| --- | --- | --- |
 | `cmake` not found | CMake not on PATH | Add the VS CMake `bin` folder to PATH, or install CMake |
 | `winrt/Windows.Graphics.Capture.h: No such file` | Windows SDK missing or too old | Install Windows 10 SDK 10.0.19041+ via the VS installer |
 | `LNK2019 ... GraphicsCaptureItem` or `unresolved external` for `CreateDirect3D11DeviceFromDXGIDevice` | Missing import lib | Make sure `d3d11`, `dxgi`, `windowsapp` are in `target_link_libraries` (they are) and the SDK is complete |

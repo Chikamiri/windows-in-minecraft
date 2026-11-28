@@ -14,6 +14,15 @@ wc::CaptureSession *AsSession(void *session) {
 	return static_cast<wc::CaptureSession *>(session);
 }
 
+void *OpenWindow(void *hwnd, bool gpuInterop) {
+	auto *session = new wc::CaptureSession(static_cast<HWND>(hwnd));
+	if (!session->Start(gpuInterop)) {
+		delete session;
+		return nullptr;
+	}
+	return session;
+}
+
 }  // namespace
 
 // () -> int
@@ -33,12 +42,29 @@ WC_EXPORT void *wc_find_window(const wchar_t *title_substring) {
 
 // (HWND) -> session or NULL
 WC_EXPORT void *wc_open_window(void *hwnd) {
-	auto *session = new wc::CaptureSession(static_cast<HWND>(hwnd));
-	if (!session->Start()) {
-		delete session;
-		return nullptr;
-	}
-	return session;
+	return OpenWindow(hwnd, false);
+}
+
+WC_EXPORT void *wc_open_gpu_window(void *hwnd) {
+	return OpenWindow(hwnd, true);
+}
+
+// (session) -> shared D3D11 NT handle for GL_EXT_memory_object_win32.
+WC_EXPORT void *wc_gpu_shared_handle(void *session, int32_t index) {
+	return session && index >= 0 ? AsSession(session)->GpuSharedHandle(static_cast<uint32_t>(index)) : nullptr;
+}
+
+// (session) -> slot index when refreshed, -1 when no slot/frame is ready, -2 on failure.
+WC_EXPORT int32_t wc_gpu_refresh(void *session) {
+	return session ? AsSession(session)->RefreshGpuTexture() : -2;
+}
+
+// (session, int32* width, int32* height) -> 1 on success
+WC_EXPORT int32_t wc_gpu_size(void *session, int32_t *width, int32_t *height) {
+	if (!session || !width || !height) return 0;
+	*width = static_cast<int32_t>(AsSession(session)->GpuWidth());
+	*height = static_cast<int32_t>(AsSession(session)->GpuHeight());
+	return 1;
 }
 
 // (session) -> void

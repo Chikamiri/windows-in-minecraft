@@ -2,6 +2,7 @@ package dev.windowscraft.client.window;
 
 import dev.windowscraft.WindowsCraft;
 import dev.windowscraft.client.backend.WindowBackend;
+import dev.windowscraft.client.backend.NativeWindowBackend;
 import dev.windowscraft.client.render.WindowTexture;
 import net.minecraft.client.Minecraft;
 import net.minecraft.resources.Identifier;
@@ -41,7 +42,21 @@ public final class WindowInstance {
 		this.width = backend.width();
 		this.height = backend.height();
 		this.textureId = Identifier.fromNamespaceAndPath(WindowsCraft.MOD_ID, "window/" + (nextId++));
-		this.texture = new WindowTexture(width, height);
+		WindowTexture created;
+		if (backend instanceof NativeWindowBackend nativeBackend && nativeBackend.usesGpuInterop()) {
+			try {
+				long[] handles = new long[NativeWindowBackend.GPU_BUFFER_COUNT];
+				for (int i = 0; i < handles.length; i++) handles[i] = nativeBackend.gpuSharedHandle(i);
+				created = new WindowTexture(nativeBackend.gpuWidth(), nativeBackend.gpuHeight(), handles);
+			} catch (RuntimeException | LinkageError e) {
+				WindowsCraft.LOGGER.warn("GPU interop unavailable for '{}'; using CPU capture", backend.title(), e);
+				nativeBackend.fallbackToCpu();
+				created = new WindowTexture(width, height);
+			}
+		} else {
+			created = new WindowTexture(width, height);
+		}
+		this.texture = created;
 		Minecraft.getInstance().getTextureManager().register(textureId, texture);
 	}
 
@@ -183,6 +198,7 @@ public final class WindowInstance {
 
 	/** Frees the backend and the texture, and unregisters the texture. */
 	public void close() {
+		texture.finishGpuUse();
 		backend.close();
 		Minecraft.getInstance().getTextureManager().release(textureId);
 	}

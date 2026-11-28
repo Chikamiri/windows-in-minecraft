@@ -3,6 +3,7 @@ package dev.windowscraft.client.backend;
 import dev.windowscraft.WindowsCraft;
 import dev.windowscraft.client.capture.NativeCapture;
 import dev.windowscraft.client.capture.NativeCaptureWorker;
+import dev.windowscraft.client.capture.CaptureTransferMode;
 import dev.windowscraft.client.capture.Win32Input;
 import java.io.IOException;
 import java.lang.foreign.Arena;
@@ -11,6 +12,8 @@ import java.lang.foreign.ValueLayout;
 import java.nio.ByteBuffer;
 import java.util.Optional;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -24,6 +27,7 @@ public final class NativeWindowBackend implements WindowBackend {
 	private static final int MIN_SIZE = 64;
 	private static final int MAX_SIZE = 4096;
 	private static final long CAPTURE_INTERVAL_MILLIS = 16;
+	public static final int GPU_BUFFER_COUNT = 3;
 
 	private final String title;
 	private final long hwnd;
@@ -32,6 +36,12 @@ public final class NativeWindowBackend implements WindowBackend {
 	private final MemorySegment debugStatsSlots;
 	private final FrameMailbox frames = new FrameMailbox(FALLBACK_WIDTH, FALLBACK_HEIGHT);
 	private final ScheduledFuture<?> captureTask;
+	private volatile boolean gpuInterop;
+	private final long[] gpuSharedHandles;
+	private final int gpuWidth;
+	private final int gpuHeight;
+	private long lastGpuRefreshNanos;
+	private volatile Future<Integer> gpuRefreshFuture;
 
 	private volatile SourceSize sourceSize = new SourceSize(0, 0);
 	private volatile RequestedSize requestedSize = new RequestedSize(0, 0);
@@ -51,14 +61,21 @@ public final class NativeWindowBackend implements WindowBackend {
 	private int lastMotionX = -1;
 	private int lastMotionY = -1;
 
-	private NativeWindowBackend(String title, long hwnd, MemorySegment session) {
+	private NativeWindowBackend(String title, long hwnd, MemorySegment session,
+			boolean gpuInterop, long[] gpuSharedHandles, int gpuWidth, int gpuHeight) {
 		this.title = title;
 		this.hwnd = hwnd;
 		this.session = session;
 		// Native size output slots. They are accessed only by the capture worker.
 		this.sizeSlots = Arena.ofAuto().allocate(8, 4);
 		this.debugStatsSlots = Arena.ofAuto().allocate(24, 8);
-		this.captureTask = NativeCaptureWorker.scheduleWithFixedDelay(this::captureOneFrame, CAPTURE_INTERVAL_MILLIS);
+		this.gpuInterop = gpuInterop;
+		this.gpuSharedHandles = gpuSharedHandles;
+		this.gpuWidth = gpuWidth;
+		this.gpuHeight = gpuHeight;
+		if (gpuInterop) this.sourceSize = new SourceSize(gpuWidth, gpuHeight);
+		this.captureTask = gpuInterop ? null
+				: NativeCaptureWorker.scheduleWithFixedDelay(this::captureOneFrame, CAPTURE_INTERVAL_MILLIS);
 	}
 
 	/**
@@ -67,15 +84,39 @@ public final class NativeWindowBackend implements WindowBackend {
 	 */
 	public static Optional<WindowBackend> open(String title, long hwnd) throws IOException {
 		try {
-			MemorySegment session = NativeCaptureWorker.call(() -> {
+			CaptureTransferMode requestedMode = CaptureTransferMode.current();
+			Object[] opened = NativeCaptureWorker.call(() -> {
 				NativeCapture.ensureReady();
-				return NativeCapture.openWindow(MemorySegment.ofAddress(hwnd));
+				MemorySegment session = NativeCapture.openWindow(MemorySegment.ofAddress(hwnd), requestedMode == CaptureTransferMode.GPU_INTEROP);
+				if (session.address() == 0 || requestedMode != CaptureTransferMode.GPU_INTEROP) {
+					return new Object[] { session, null, 0, 0 };
+				}
+				try {
+					long[] handles = new long[GPU_BUFFER_COUNT];
+					for (int i = 0; i < handles.length; i++) {
+						handles[i] = NativeCapture.gpuSharedHandle(session, i).address();
+						if (handles[i] == 0L) throw new IllegalStateException("Native GPU slot handle query failed");
+					}
+					MemorySegment dims = Arena.ofAuto().allocate(8, 4);
+					if (!NativeCapture.gpuSize(session, dims, dims.asSlice(4))) {
+						throw new IllegalStateException("Native GPU texture size query failed");
+					}
+					return new Object[] { session, handles, dims.get(ValueLayout.JAVA_INT, 0), dims.get(ValueLayout.JAVA_INT, 4) };
+				} catch (RuntimeException | Error e) {
+					NativeCapture.closeWindow(session);
+					throw e;
+				}
 			});
+			MemorySegment session = (MemorySegment) opened[0];
 			if (session.address() == 0) {
 				return Optional.empty();
 			}
-			System.out.println("[Wincraft capture] opened '" + title + "' hwnd=0x" + Long.toHexString(hwnd));
-			return Optional.of(new NativeWindowBackend(title, hwnd, session));
+			long[] handles = (long[]) opened[1];
+			boolean gpu = requestedMode == CaptureTransferMode.GPU_INTEROP && handles != null && handles[0] != 0L;
+			System.out.println("[Wincraft capture] opened '" + title + "' hwnd=0x" + Long.toHexString(hwnd)
+					+ " transfer=" + (gpu ? "GPU interop (pending capability check)" : "CPU"));
+			return Optional.of(new NativeWindowBackend(title, hwnd, session, gpu,
+					handles, (int) opened[2], (int) opened[3]));
 		} catch (IOException e) {
 			throw e;
 		} catch (RuntimeException | Error e) {
@@ -97,6 +138,54 @@ public final class NativeWindowBackend implements WindowBackend {
 	@Override
 	public void update() {
 	}
+
+	public boolean usesGpuInterop() {
+		return gpuInterop;
+	}
+
+	public int gpuWidth() { return gpuWidth; }
+	public int gpuHeight() { return gpuHeight; }
+	public long gpuSharedHandle(int slot) { return gpuSharedHandles[slot]; }
+
+	public boolean gpuRefreshDue() {
+		return System.nanoTime() - lastGpuRefreshNanos >= TimeUnit.MILLISECONDS.toNanos(CAPTURE_INTERVAL_MILLIS);
+	}
+
+	/** Starts the D3D11 copy without blocking the render thread. */
+	public void scheduleGpuRefresh() {
+		if (!gpuInterop || closed || gpuRefreshFuture != null) return;
+		lastGpuRefreshNanos = System.nanoTime();
+		gpuRefreshFuture = NativeCaptureWorker.submit(() -> NativeCapture.gpuRefresh(session));
+	}
+
+	/** Returns null while no result is ready, otherwise clears and returns it. */
+	public Integer pollGpuRefresh() {
+		Future<Integer> future = gpuRefreshFuture;
+		if (future == null || !future.isDone()) return null;
+		gpuRefreshFuture = null;
+		try {
+			return future.get();
+		} catch (Exception e) {
+			WindowsCraft.LOGGER.warn("GPU interop refresh failed for '{}'", title, e);
+			return -2;
+		}
+	}
+
+	public boolean gpuRefreshPending() {
+		return gpuRefreshFuture != null;
+	}
+
+	/** Starts the established asynchronous CPU path if the GL import fails. */
+	public void fallbackToCpu() {
+		if (!gpuInterop) return;
+		gpuInterop = false;
+		if (!closed) {
+			// Replace the final field's absent task through the fallback scheduler below.
+			fallbackCaptureTask = NativeCaptureWorker.scheduleWithFixedDelay(this::captureOneFrame, CAPTURE_INTERVAL_MILLIS);
+		}
+	}
+
+	private volatile ScheduledFuture<?> fallbackCaptureTask;
 
 	private void captureOneFrame() {
 		if (closed || captureFailed) {
@@ -286,7 +375,8 @@ public final class NativeWindowBackend implements WindowBackend {
 			return;
 		}
 		closed = true;
-		captureTask.cancel(false);
+		if (captureTask != null) captureTask.cancel(false);
+		if (fallbackCaptureTask != null) fallbackCaptureTask.cancel(false);
 		System.out.println("[Wincraft capture] closing '" + title + "'");
 		try {
 			// The single-thread executor runs this after any capture already in progress.

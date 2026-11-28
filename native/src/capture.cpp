@@ -10,7 +10,10 @@
 
 #include <d3d11.h>
 #include <dxgi.h>
+#include <dxgi1_2.h>
 
+#include <algorithm>
+#include <array>
 #include <cstring>
 #include <vector>
 
@@ -122,6 +125,17 @@ struct CaptureSession::Impl {
   capture::Direct3D11CaptureFramePool pool{nullptr};
   capture::GraphicsCaptureSession session{nullptr};
 
+  // D3D11 texture ring imported by OpenGL through EXT_memory_object_win32.
+  struct GpuSlot {
+    winrt::com_ptr<ID3D11Texture2D> texture;
+    winrt::com_ptr<IDXGIKeyedMutex> mutex;
+    HANDLE sharedHandle = nullptr;
+  };
+  std::array<GpuSlot, 3> gpuSlots;
+  uint32_t nextGpuSlot = 0;
+  uint32_t gpuWidth = 0;
+  uint32_t gpuHeight = 0;
+
   // Two staging textures: copy into one while the other is mapped by the CPU.
   winrt::com_ptr<ID3D11Texture2D> staging[2];
   int writeIndex = 0;
@@ -177,9 +191,15 @@ CaptureSession::~CaptureSession() {
   if (m_impl->pool) {
     m_impl->pool.Close();
   }
+  for (auto &slot : m_impl->gpuSlots) {
+    if (slot.sharedHandle) {
+      CloseHandle(slot.sharedHandle);
+      slot.sharedHandle = nullptr;
+    }
+  }
 }
 
-bool CaptureSession::Start() {
+bool CaptureSession::Start(bool gpuInterop) {
   if (!g_initialized || !m_impl->hwnd) {
     return false;
   }
@@ -199,6 +219,37 @@ bool CaptureSession::Start() {
     if (size.Width <= 0 || size.Height <= 0) {
       return false; // minimized or not yet laid out
     }
+
+	if (gpuInterop) {
+	// A ring lets GL keep sampling the last completed frame while D3D11 copies
+	// the next frame into a different free slot.
+    D3D11_TEXTURE2D_DESC sharedDesc{};
+    sharedDesc.Width = static_cast<UINT>(size.Width);
+    sharedDesc.Height = static_cast<UINT>(size.Height);
+    sharedDesc.MipLevels = 1;
+    sharedDesc.ArraySize = 1;
+    sharedDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    sharedDesc.SampleDesc.Count = 1;
+    sharedDesc.Usage = D3D11_USAGE_DEFAULT;
+    sharedDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    sharedDesc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE |
+                           D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
+    m_impl->gpuWidth = sharedDesc.Width;
+    m_impl->gpuHeight = sharedDesc.Height;
+	for (auto &slot : m_impl->gpuSlots) {
+	  winrt::check_hresult(g_device.d3d->CreateTexture2D(
+	      &sharedDesc, nullptr, slot.texture.put()));
+	  slot.mutex = slot.texture.as<IDXGIKeyedMutex>();
+	  auto sharedResource = slot.texture.as<IDXGIResource1>();
+	  winrt::check_hresult(sharedResource->CreateSharedHandle(
+	      nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE,
+	      nullptr, &slot.sharedHandle));
+	  std::vector<uint8_t> initial(static_cast<size_t>(sharedDesc.Width) * sharedDesc.Height * 4, 0);
+	  for (size_t i = 3; i < initial.size(); i += 4) initial[i] = 255;
+	  g_device.context->UpdateSubresource(slot.texture.get(), 0, nullptr,
+	      initial.data(), sharedDesc.Width * 4, 0);
+	}
+	}
 
     // Free-threaded pool: we poll it ourselves, so no DispatcherQueue is
     // needed.
@@ -221,6 +272,83 @@ bool CaptureSession::Start() {
     return true;
   } catch (winrt::hresult_error const &) {
     return false;
+  }
+}
+
+void *CaptureSession::GpuSharedHandle(uint32_t index) const {
+	return index < m_impl->gpuSlots.size() ? m_impl->gpuSlots[index].sharedHandle : nullptr;
+}
+
+uint32_t CaptureSession::GpuWidth() const { return m_impl->gpuWidth; }
+
+uint32_t CaptureSession::GpuHeight() const { return m_impl->gpuHeight; }
+
+int32_t CaptureSession::RefreshGpuTexture() {
+  auto &m = *m_impl;
+  if (!m.pool || !m.gpuSlots[0].texture) {
+    return -2;
+  }
+
+  capture::Direct3D11CaptureFrame latest{nullptr};
+	bool acquired = false;
+	int32_t selected = -1;
+	try {
+    for (;;) {
+      auto next = m.pool.TryGetNextFrame();
+      if (!next) break;
+      if (latest) latest.Close();
+      latest = next;
+    }
+
+    if (!latest) return -1;
+
+    // Key 0 is D3D ownership; key 1 is GL ownership. Try each ring slot
+    // without waiting, since GL may still be displaying one of them.
+    for (uint32_t offset = 0; offset < m.gpuSlots.size(); ++offset) {
+      const uint32_t index = (m.nextGpuSlot + offset) % static_cast<uint32_t>(m.gpuSlots.size());
+      if (m.gpuSlots[index].mutex->AcquireSync(0, 0) == S_OK) {
+        selected = static_cast<int32_t>(index);
+        m.nextGpuSlot = (index + 1) % static_cast<uint32_t>(m.gpuSlots.size());
+        break;
+      }
+    }
+    if (selected < 0) {
+      latest.Close();
+      return -1;
+    }
+	acquired = true;
+
+    if (latest) {
+      const auto content = latest.ContentSize();
+      if (content.Width != static_cast<int32_t>(m.gpuWidth) ||
+          content.Height != static_cast<int32_t>(m.gpuHeight)) {
+        latest.Close();
+        m.gpuSlots[selected].mutex->ReleaseSync(0);
+        acquired = false;
+        return -2; // Java falls back rather than sampling a stale-sized import.
+      }
+      auto surface = latest.Surface();
+      auto texture = GetDxgiInterface<ID3D11Texture2D>(surface);
+      const UINT copyWidth = static_cast<UINT>(std::min<int32_t>(content.Width, m.gpuWidth));
+      const UINT copyHeight = static_cast<UINT>(std::min<int32_t>(content.Height, m.gpuHeight));
+      if (copyWidth > 0 && copyHeight > 0) {
+        const D3D11_BOX box{0, 0, 0, copyWidth, copyHeight, 1};
+        g_device.context->CopySubresourceRegion(m.gpuSlots[selected].texture.get(), 0, 0, 0, 0,
+                                                texture.get(), 0, &box);
+      }
+      latest.Close();
+    }
+
+    // Submit the D3D writes before releasing ownership to the GL server.
+    g_device.context->Flush();
+    const HRESULT releaseHr = m.gpuSlots[selected].mutex->ReleaseSync(1);
+	acquired = false;
+    return SUCCEEDED(releaseHr) ? selected : -2;
+  } catch (winrt::hresult_error const &) {
+    if (latest) latest.Close();
+    // Avoid leaving the shared resource owned by D3D after an error.
+	if (acquired && selected >= 0) m.gpuSlots[selected].mutex->ReleaseSync(0);
+    return -2;
   }
 }
 

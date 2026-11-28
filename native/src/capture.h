@@ -26,7 +26,14 @@ public:
 	CaptureSession &operator=(const CaptureSession &) = delete;
 
 	// Creates the GraphicsCaptureItem, frame pool and session, then starts capture.
-	bool Start();
+	bool Start(bool gpuInterop = false);
+
+	// GPU interop: shared texture ring and keyed-mutex handoff to GL.
+	void *GpuSharedHandle(uint32_t index) const;
+	int32_t RefreshGpuTexture();
+	uint32_t GpuWidth() const;
+	uint32_t GpuHeight() const;
+	static constexpr uint32_t GpuBufferCount() { return 3; }
 
 	// Drains the frame pool, keeps the newest frame and copies it to the CPU.
 	// Returns true when the CPU buffer has been refreshed with a new frame.

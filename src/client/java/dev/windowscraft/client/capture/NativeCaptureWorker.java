@@ -3,6 +3,7 @@ package dev.windowscraft.client.capture;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -43,6 +44,10 @@ public final class NativeCaptureWorker {
 
 	public static ScheduledFuture<?> scheduleWithFixedDelay(Runnable task, long delayMillis) {
 		return EXECUTOR.scheduleWithFixedDelay(task, 0, delayMillis, TimeUnit.MILLISECONDS);
+	}
+
+	public static <T> Future<T> submit(Callable<T> task) {
+		return EXECUTOR.submit(task);
 	}
 
 	/** Releases the shared D3D device after all backends have closed their sessions. */

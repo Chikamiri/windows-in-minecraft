@@ -2,6 +2,8 @@ package dev.windowscraft.client.window;
 
 import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.blaze3d.vertex.PoseStack;
+import dev.windowscraft.WindowsCraft;
+import dev.windowscraft.client.backend.NativeWindowBackend;
 import dev.windowscraft.client.backend.WindowBackend;
 import dev.windowscraft.client.render.WindowRenderer;
 import java.util.ArrayList;
@@ -73,6 +75,27 @@ public final class WindowManager {
 	/** Runs during extraction. Refreshes sizes and uploads new frames. */
 	public void refresh() {
 		for (WindowInstance window : windows) {
+			if (window.backend() instanceof NativeWindowBackend nativeBackend
+					&& nativeBackend.usesGpuInterop() && window.texture().isGpuInterop()) {
+				window.texture().pollRetiredGpuSlots();
+				Integer refreshed = nativeBackend.pollGpuRefresh();
+				if (refreshed == null) {
+					if (!nativeBackend.gpuRefreshPending() && nativeBackend.gpuRefreshDue()) {
+						nativeBackend.scheduleGpuRefresh();
+					}
+					continue;
+				}
+				if (refreshed == -1) {
+					continue;
+				}
+				if (refreshed >= 0 && window.texture().activateGpuSlot(refreshed)) {
+					continue;
+				}
+				WindowsCraft.LOGGER.warn("GPU interop failed for '{}' (slot result {}); switching to CPU capture",
+						nativeBackend.title(), refreshed);
+				nativeBackend.fallbackToCpu();
+				window.texture().fallbackToCpu(window.width(), window.height());
+			}
 			window.backend().update();
 			window.refresh();
 			if (window.backend().renderFrame(window.texture().pixels())) {
@@ -92,6 +115,7 @@ public final class WindowManager {
 		PoseStack poseStack = ctx.poseStack();
 
 		for (WindowInstance window : windows) {
+			if (window.texture().isGpuInterop() && !window.texture().isGpuLocked()) continue;
 			Vec3 rel = window.origin().subtract(cameraPos);
 			poseStack.pushPose();
 			poseStack.translate(rel.x, rel.y, rel.z);

@@ -5,6 +5,7 @@ import dev.windowscraft.client.backend.NativeWindowBackend;
 import dev.windowscraft.client.backend.TestPatternBackend;
 import dev.windowscraft.client.backend.WindowBackend;
 import dev.windowscraft.client.capture.Win32Windows;
+import dev.windowscraft.client.capture.CaptureTransferMode;
 import dev.windowscraft.client.window.WindowManager;
 import java.util.ArrayList;
 import java.util.List;
@@ -79,6 +80,11 @@ public final class AppLauncherScreen extends Screen {
 		page = Math.max(0, Math.min(page, pageCount() - 1));
 		int top = top();
 		int left = left();
+		String transferLabel = "New windows: " + (CaptureTransferMode.current() == CaptureTransferMode.CPU ? "CPU transfer" : "GPU interop");
+		addRenderableWidget(Button.builder(Component.literal(transferLabel), (button) -> {
+			CaptureTransferMode.cycle();
+			buildWidgets();
+		}).bounds(width / 2 - 110, Math.max(4, top - 26), 220, BUTTON_HEIGHT).build());
 
 		for (int i = 0; i < PAGE_SIZE; i++) {
 			int index = page * PAGE_SIZE + i;
