@@ -1,58 +1,45 @@
 package dev.windowscraft.client.render;
 
-import com.mojang.blaze3d.platform.NativeImage;
-import com.mojang.blaze3d.opengl.GlStateManager;
-import com.mojang.blaze3d.systems.RenderSystem;
-import com.mojang.blaze3d.textures.GpuTexture;
-import com.mojang.blaze3d.textures.GpuTextureView;
-import com.mojang.blaze3d.textures.TextureFormat;
-import com.mojang.blaze3d.textures.AddressMode;
-import com.mojang.blaze3d.textures.FilterMode;
-import dev.windowscraft.client.mixin.IGlTextureMixin;
+import com.mojang.blaze3d.platform.GlStateManager;
+import com.mojang.blaze3d.platform.TextureUtil;
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
 import net.minecraft.client.renderer.texture.AbstractTexture;
+import net.minecraft.server.packs.resources.ResourceManager;
 import org.lwjgl.opengl.EXTMemoryObject;
 import org.lwjgl.opengl.EXTMemoryObjectWin32;
 import org.lwjgl.opengl.EXTWin32KeyedMutex;
 import org.lwjgl.opengl.GL;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL12;
+import org.lwjgl.opengl.GL15;
+import org.lwjgl.opengl.GL21;
 import org.lwjgl.opengl.GL32;
 
-/**
- * GPU texture that holds one window's pixels. It is registered with the TextureManager
- * under its own id, so the world renderer can sample it by identifier.
- *
- * Pixels are RGBA8. The CPU-side buffer is written by the window backend, then uploaded
- * with upload(). resize() recreates the GPU texture in place, so the registration stays valid.
- */
+/** Dynamic RGBA texture used for a captured desktop window. */
 public final class WindowTexture extends AbstractTexture {
 	private int width;
 	private int height;
+	private int cpuTextureId = -1;
 	private ByteBuffer pixels;
 	private boolean closed;
 	private boolean gpuInterop;
 	private GpuSlot[] gpuSlots;
-	private final ArrayDeque<RetiredGpuSlot> retiredGpuSlots = new ArrayDeque<>();
+	private final ArrayDeque<GpuSlot> retiredGpuSlots = new ArrayDeque<>();
 	private int activeGpuSlot = -1;
 
 	private static final class GpuSlot {
 		int memoryObject;
-		int rawTextureId;
-		GpuTexture texture;
-		GpuTextureView view;
+		int textureId;
 		boolean locked;
 		long fence;
 	}
-
-	private record RetiredGpuSlot(GpuSlot slot) { }
 
 	public WindowTexture(int width, int height) {
 		allocate(width, height);
 	}
 
-	/** Imports a ring of shared D3D11 textures into the current OpenGL context. */
 	public WindowTexture(int width, int height, long[] sharedHandles) {
 		if (sharedHandles.length < 2 || !GL.getCapabilities().GL_EXT_memory_object_win32
 				|| !GL.getCapabilities().GL_EXT_win32_keyed_mutex) {
@@ -65,8 +52,6 @@ public final class WindowTexture extends AbstractTexture {
 		while (GL11.glGetError() != GL11.GL_NO_ERROR) { }
 		try {
 			for (int i = 0; i < sharedHandles.length; i++) importGpuSlot(i, sharedHandles[i]);
-			sampler = RenderSystem.getSamplerCache().getSampler(AddressMode.CLAMP_TO_EDGE,
-					AddressMode.CLAMP_TO_EDGE, FilterMode.LINEAR, FilterMode.LINEAR, false);
 		} catch (RuntimeException | Error t) {
 			releaseGpuSlots();
 			throw t;
@@ -76,53 +61,46 @@ public final class WindowTexture extends AbstractTexture {
 	private void importGpuSlot(int index, long sharedHandle) {
 		if (sharedHandle == 0L) throw new IllegalStateException("D3D11 returned an empty shared texture handle");
 		GpuSlot slot = gpuSlots[index] = new GpuSlot();
-		int textureId = GlStateManager._genTexture();
-		slot.rawTextureId = textureId;
+		slot.textureId = TextureUtil.generateTextureId();
 		slot.memoryObject = EXTMemoryObject.glCreateMemoryObjectsEXT();
-		if (textureId == 0 || slot.memoryObject == 0) {
-			if (textureId != 0) GlStateManager._deleteTexture(textureId);
-			throw new IllegalStateException("Could not allocate OpenGL interop objects");
-		}
+		if (slot.textureId == 0 || slot.memoryObject == 0) throw new IllegalStateException("Could not allocate OpenGL interop objects");
 		EXTMemoryObject.glMemoryObjectParameteriEXT(slot.memoryObject,
 				EXTMemoryObject.GL_DEDICATED_MEMORY_OBJECT_EXT, GL11.GL_TRUE);
 		EXTMemoryObjectWin32.glImportMemoryWin32HandleEXT(slot.memoryObject, 0L,
 				EXTMemoryObjectWin32.GL_HANDLE_TYPE_D3D11_IMAGE_EXT, sharedHandle);
-		GlStateManager._bindTexture(textureId);
-		GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_LINEAR);
-		GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_LINEAR);
-		GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL12.GL_CLAMP_TO_EDGE);
-		GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL12.GL_CLAMP_TO_EDGE);
-		GlStateManager._texParameter(GL11.GL_TEXTURE_2D, 0x8E42, GL11.GL_BLUE);
-		GlStateManager._texParameter(GL11.GL_TEXTURE_2D, 0x8E44, GL11.GL_RED);
+		GlStateManager._bindTexture(slot.textureId);
+		GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_LINEAR);
+		GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_LINEAR);
+		GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL12.GL_CLAMP_TO_EDGE);
+		GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL12.GL_CLAMP_TO_EDGE);
+		GL11.glTexParameteri(GL11.GL_TEXTURE_2D, 0x8E42, GL11.GL_BLUE);
+		GL11.glTexParameteri(GL11.GL_TEXTURE_2D, 0x8E44, GL11.GL_RED);
 		EXTMemoryObject.glTexStorageMem2DEXT(GL11.GL_TEXTURE_2D, 1, GL11.GL_RGBA8,
 				width, height, slot.memoryObject, 0L);
 		int error = GL11.glGetError();
-		if (error != GL11.GL_NO_ERROR) {
-			GlStateManager._deleteTexture(textureId);
-			throw new IllegalStateException("OpenGL rejected D3D11 slot " + index + " (0x" + Integer.toHexString(error) + ")");
-		}
-		slot.texture = IGlTextureMixin.windowscraft$create(GpuTexture.USAGE_TEXTURE_BINDING,
-				"windowscraft-d3d11-import-" + index, TextureFormat.RGBA8, width, height, 1, 1, textureId);
-		slot.rawTextureId = 0;
-		slot.view = RenderSystem.getDevice().createTextureView(slot.texture);
+		if (error != GL11.GL_NO_ERROR) throw new IllegalStateException("OpenGL rejected D3D11 slot " + index + " (0x" + Integer.toHexString(error) + ")");
 	}
 
-	public boolean isGpuInterop() {
-		return gpuInterop;
+	@Override
+	public int getId() {
+		if (gpuInterop) return activeGpuSlot >= 0 ? gpuSlots[activeGpuSlot].textureId : -1;
+		return cpuTextureId;
 	}
 
-	public boolean isGpuLocked() {
-		return activeGpuSlot >= 0;
+	@Override
+	public void load(ResourceManager resourceManager) throws IOException {
+		// This texture is populated directly from the native capture backend.
 	}
 
-	/** Makes a completed slot active while retaining the old image until its GL reads finish. */
+	public boolean isGpuInterop() { return gpuInterop; }
+	public boolean isGpuLocked() { return activeGpuSlot >= 0; }
+
+	/** Switches to a completed ring slot while the previous slot retires behind a GL fence. */
 	public boolean activateGpuSlot(int index) {
-		if (!gpuInterop) return false;
-		if (index < 0 || index >= gpuSlots.length) return false;
+		if (!gpuInterop || index < 0 || index >= gpuSlots.length) return false;
 		pollRetiredGpuSlots();
 		GpuSlot next = gpuSlots[index];
-		if (next.locked) return false;
-		if (!EXTWin32KeyedMutex.glAcquireKeyedMutexWin32EXT(next.memoryObject, 1L, 1)) return false;
+		if (next.locked || !EXTWin32KeyedMutex.glAcquireKeyedMutexWin32EXT(next.memoryObject, 1L, 1)) return false;
 		next.locked = true;
 		if (activeGpuSlot >= 0) {
 			GpuSlot previous = gpuSlots[activeGpuSlot];
@@ -132,18 +110,15 @@ public final class WindowTexture extends AbstractTexture {
 				next.locked = false;
 				return false;
 			}
-			retiredGpuSlots.addLast(new RetiredGpuSlot(previous));
+			retiredGpuSlots.addLast(previous);
 		}
 		activeGpuSlot = index;
-		texture = next.texture;
-		textureView = next.view;
 		return true;
 	}
 
-	/** Frees retired slots only after the queued Minecraft draw has finished sampling them. */
 	public void pollRetiredGpuSlots() {
 		while (!retiredGpuSlots.isEmpty()) {
-			GpuSlot slot = retiredGpuSlots.peekFirst().slot();
+			GpuSlot slot = retiredGpuSlots.peekFirst();
 			int result = GL32.glClientWaitSync(slot.fence, 0, 0L);
 			if (result != GL32.GL_ALREADY_SIGNALED && result != GL32.GL_CONDITION_SATISFIED) break;
 			GL32.glDeleteSync(slot.fence);
@@ -154,12 +129,11 @@ public final class WindowTexture extends AbstractTexture {
 		}
 	}
 
-	/** Ensures queued GL reads and the keyed-mutex release finish before session teardown. */
 	public void finishGpuUse() {
 		if (!gpuInterop) return;
 		GL11.glFinish();
 		while (!retiredGpuSlots.isEmpty()) {
-			GpuSlot slot = retiredGpuSlots.removeFirst().slot();
+			GpuSlot slot = retiredGpuSlots.removeFirst();
 			if (slot.fence != 0L) GL32.glDeleteSync(slot.fence);
 			slot.fence = 0L;
 			if (slot.locked) EXTWin32KeyedMutex.glReleaseKeyedMutexWin32EXT(slot.memoryObject, 0L);
@@ -173,118 +147,115 @@ public final class WindowTexture extends AbstractTexture {
 		}
 	}
 
-	/** Discards the external image and allocates the normal CPU-upload texture. */
 	public void fallbackToCpu(int outputWidth, int outputHeight) {
 		if (!gpuInterop) return;
 		finishGpuUse();
-		releaseGpu();
+		releaseGpuSlots();
+		gpuSlots = null;
 		gpuInterop = false;
 		pixels = null;
 		allocate(outputWidth, outputHeight);
 	}
 
-	public int width() {
-		return width;
-	}
+	public int width() { return width; }
+	public int height() { return height; }
 
-	public int height() {
-		return height;
-	}
-
-	/** CPU-side RGBA8 buffer. Position is reset to 0 for each call. */
 	public ByteBuffer pixels() {
 		if (gpuInterop) throw new IllegalStateException("GPU interop texture has no CPU pixel buffer");
 		pixels.clear();
 		return pixels;
 	}
 
-	/** Recreates the GPU texture and CPU buffer when the size changes. */
 	public void resize(int newWidth, int newHeight) {
-		if (gpuInterop) return; // The shared D3D11 resource keeps the source dimensions; the quad scales it.
-		if (newWidth == width && newHeight == height) {
-			return;
-		}
-		releaseGpu();
+		if (gpuInterop || (newWidth == width && newHeight == height)) return;
+		releaseCpuTexture();
 		allocate(newWidth, newHeight);
 	}
 
-	/** Copies the CPU buffer to the GPU texture. Call after the backend wrote a new frame. */
 	public void upload() {
-		if (gpuInterop) return;
-		if (closed || texture == null) {
-			return;
+		if (gpuInterop || closed || cpuTextureId < 0) return;
+		GlStateManager._bindTexture(cpuTextureId);
+		pixels.position(0);
+
+		// This upload uses a client-memory ByteBuffer. If another renderer left a
+		// pixel-unpack buffer bound, OpenGL interprets the buffer address as a PBO
+		// offset, which can upload unrelated texture data or crash the driver.
+		int previousUnpackBuffer = GL11.glGetInteger(GL21.GL_PIXEL_UNPACK_BUFFER_BINDING);
+		int previousAlignment = GL11.glGetInteger(GL11.GL_UNPACK_ALIGNMENT);
+		int previousRowLength = GL11.glGetInteger(GL12.GL_UNPACK_ROW_LENGTH);
+		int previousSkipRows = GL11.glGetInteger(GL12.GL_UNPACK_SKIP_ROWS);
+		int previousSkipPixels = GL11.glGetInteger(GL12.GL_UNPACK_SKIP_PIXELS);
+		try {
+			GL15.glBindBuffer(GL21.GL_PIXEL_UNPACK_BUFFER, 0);
+			GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, 4);
+			GL11.glPixelStorei(GL12.GL_UNPACK_ROW_LENGTH, 0);
+			GL11.glPixelStorei(GL12.GL_UNPACK_SKIP_ROWS, 0);
+			GL11.glPixelStorei(GL12.GL_UNPACK_SKIP_PIXELS, 0);
+			GL11.glTexSubImage2D(GL11.GL_TEXTURE_2D, 0, 0, 0, width, height,
+					GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, pixels);
+		} finally {
+			GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, previousAlignment);
+			GL11.glPixelStorei(GL12.GL_UNPACK_ROW_LENGTH, previousRowLength);
+			GL11.glPixelStorei(GL12.GL_UNPACK_SKIP_ROWS, previousSkipRows);
+			GL11.glPixelStorei(GL12.GL_UNPACK_SKIP_PIXELS, previousSkipPixels);
+			GL15.glBindBuffer(GL21.GL_PIXEL_UNPACK_BUFFER, previousUnpackBuffer);
 		}
-		pixels.clear();
-		RenderSystem.getDevice().createCommandEncoder().writeToTexture(texture, pixels, NativeImage.Format.RGBA, 0, 0, 0, 0, width, height);
 	}
 
 	private void allocate(int newWidth, int newHeight) {
-		this.width = newWidth;
-		this.height = newHeight;
-		this.closed = false;
-
-		texture = RenderSystem.getDevice().createTexture(
-				"windowscraft-window-" + newWidth + "x" + newHeight,
-				GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING,
-				TextureFormat.RGBA8,
-				newWidth,
-				newHeight,
-				1,
-				1);
-		textureView = RenderSystem.getDevice().createTextureView(texture);
-		sampler = RenderSystem.getSamplerCache().getSampler(AddressMode.CLAMP_TO_EDGE, AddressMode.CLAMP_TO_EDGE, FilterMode.LINEAR, FilterMode.NEAREST, false);
-		pixels = ByteBuffer.allocateDirect(newWidth * newHeight * 4);
-
-		// Opaque black until the first frame arrives. A transparent texture is discarded by the
-		// cutout shader, which made new windows look missing.
+		width = newWidth;
+		height = newHeight;
+		closed = false;
+		cpuTextureId = TextureUtil.generateTextureId();
+		GlStateManager._bindTexture(cpuTextureId);
+		GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_LINEAR);
+		GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_NEAREST);
+		GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL12.GL_CLAMP_TO_EDGE);
+		GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL12.GL_CLAMP_TO_EDGE);
+		int previousUnpackBuffer = GL11.glGetInteger(GL21.GL_PIXEL_UNPACK_BUFFER_BINDING);
+		try {
+			GL15.glBindBuffer(GL21.GL_PIXEL_UNPACK_BUFFER, 0);
+			GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA8, width, height, 0,
+					GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, (ByteBuffer) null);
+		} finally {
+			GL15.glBindBuffer(GL21.GL_PIXEL_UNPACK_BUFFER, previousUnpackBuffer);
+		}
+		pixels = ByteBuffer.allocateDirect(width * height * 4);
 		while (pixels.hasRemaining()) {
-			pixels.put((byte) 0);
-			pixels.put((byte) 0);
-			pixels.put((byte) 0);
-			pixels.put((byte) 255);
+			pixels.put((byte) 0).put((byte) 0).put((byte) 0).put((byte) 255);
 		}
 		upload();
 	}
 
-	private void releaseGpu() {
-		if (gpuSlots != null) {
-			releaseGpuSlots();
-			texture = null;
-			textureView = null;
-			gpuSlots = null;
-			return;
-		}
-		if (textureView != null) {
-			textureView.close();
-			textureView = null;
-		}
-		if (texture != null) {
-			texture.close();
-			texture = null;
-		}
+	private void releaseCpuTexture() {
+		if (cpuTextureId >= 0) TextureUtil.releaseTextureId(cpuTextureId);
+		cpuTextureId = -1;
 	}
 
 	private void releaseGpuSlots() {
 		if (gpuSlots == null) return;
 		for (GpuSlot slot : gpuSlots) {
 			if (slot == null) continue;
-			if (slot.view != null) slot.view.close();
-			if (slot.texture != null) slot.texture.close();
-			else if (slot.rawTextureId != 0) GlStateManager._deleteTexture(slot.rawTextureId);
+			if (slot.fence != 0L) GL32.glDeleteSync(slot.fence);
+			if (slot.textureId >= 0) TextureUtil.releaseTextureId(slot.textureId);
 			if (slot.memoryObject != 0) EXTMemoryObject.glDeleteMemoryObjectsEXT(slot.memoryObject);
 		}
 		retiredGpuSlots.clear();
+		activeGpuSlot = -1;
 	}
 
-	/** Idempotent. Frees GPU resources. Called by the TextureManager on release. */
 	@Override
 	public void close() {
-		if (closed) {
-			return;
-		}
+		if (closed) return;
 		closed = true;
 		finishGpuUse();
-		releaseGpu();
+		if (gpuInterop) {
+			releaseGpuSlots();
+			gpuSlots = null;
+			gpuInterop = false;
+		} else {
+			releaseCpuTexture();
+		}
 		pixels = null;
 	}
 }

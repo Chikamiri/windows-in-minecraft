@@ -10,7 +10,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3">
-  <img src="https://img.shields.io/badge/Minecraft-26.1.2-green.svg" alt="Minecraft Version">
+  <img src="https://img.shields.io/badge/Minecraft-1.20.1-green.svg" alt="Minecraft Version">
   <img src="https://img.shields.io/badge/Platform-Windows-0078D4.svg" alt="Platform: Windows">
 </p>
 
@@ -31,13 +31,13 @@
 - **Interactive 3D Panels:** Spawn desktop window panels anywhere in your world.
 - **Direct Mouse Input:** Click, drag, and resize floating windows directly in-game.
 - **Native Window Pipeline:** Built around low-latency native window capture rather than slow, pixel-by-pixel screen grabbing.
-- **Targets Fabric 26.1.2:** Built for a stable and modern Minecraft version. Future versions may be coming sooner or later.
+- **Targets Fabric and Forge on Minecraft 1.20.1:** Java 17 compatible backport of the current Wincraft feature set.
 
 ---
 
 ## ▽ Setup & Download
 
-Look to the side, find a section named `Releases`, and click the latest release. Then just download the latest jar file (NOT `...-sources.jar`), add it into your `mods/` folder where you have Fabric and Minecraft installed, and go right ahead!
+Build either loader variant from its own directory. The Forge build uses Forge 47.4.20 and LWJGL 3.3.1; install only the jar matching your loader.
 
 It is V to open the window spawning menu, and X to close a menu that you have open. There are also gazillion other quirks regarding how windows and input focus, and i consider that quite broken, so consider the current versions and this repo overall as a crappy "proof of concept" made in two evenings with opencode, to say the least.
 
@@ -47,7 +47,7 @@ It is V to open the window spawning menu, and X to close a menu that you have op
 
 - [x] Basic 3D panel rendering & test canvas
 - [x] Mouse raycasting, window dragging, and resizing
-- [x] **Native App Capture:** Streaming live Windows apps (Notepad, browser, Spotify) via JNI & WGC
+- [x] **Native App Capture:** Streaming live Windows apps (Notepad, browser, Spotify) via JNA, C++ and WGC
 - [ ] Window management (border dragging, rotation, global UI)
 - [ ] Modrinth / CurseForge releases
 
@@ -57,26 +57,30 @@ It is V to open the window spawning menu, and X to close a menu that you have op
 
 ### Prerequisites
 
-- **JDK 25** (Gradle and your IDE must point to `JAVA_HOME` set to JDK 25)
+- **JDK 17** (Gradle and your IDE must point to `JAVA_HOME` set to JDK 17)
 - `MSVC` and `CMake` (for native C++ bridge compilation)
 
 ### Building & Running
 
 1. Clone the repository:
+
    ```bash
-   git clone [https://github.com/your-username/windows-in-](https://github.com/your-username/windows-in-)
+   git clone [https://github.com/Chikamiri/windows-in-minecraft](https://github.com/Chikamiri/windows-in-minecraft)
    ```
-2. Test the mod with `./gradlew runClient` or build it with `./gradlew build`
+
+2. Build Fabric with `gradlew.bat build` from this directory. Build or run Forge from `forge/` with `gradlew.bat build` or `gradlew.bat runClient`.
 
 ### Toolchain Stack
 
 | Component     | Version               | Configuration Location                     |
 | ------------- | --------------------- | ------------------------------------------ |
-| Minecraft     | 26.1.2 (unobfuscated) | `gradle.properties` (`minecraft_version`)  |
-| Fabric Loader | 0.19.5                | `gradle.properties` (`loader_version`)     |
-| Fabric API    | 0.155.3+26.1.2        | `gradle.properties` (`fabric_api_version`) |
-| Fabric Loom   | 1.18-SNAPSHOT         | `gradle.properties` (`loom_version`)       |
-| Java          | 25                    | `build.gradle` (`release = 25`)            |
+| Minecraft     | 1.20.1                | `gradle.properties` (`minecraft_version`)  |
+| Fabric Loader | 0.16.14               | `gradle.properties` (`loader_version`)     |
+| Fabric API    | 0.92.12+1.20.1        | `gradle.properties` (`fabric_api_version`) |
+| Fabric Loom   | 1.18.4                | `gradle.properties` (`loom_version`)       |
+| Forge         | 47.4.20               | `forge/gradle.properties` (`forge_version`) |
+| LWJGL         | 3.3.1                 | `forge/gradle.properties` (`lwjgl_version`) |
+| Java          | 17                    | `build.gradle` (`release = 17`)            |
 
 ---
 

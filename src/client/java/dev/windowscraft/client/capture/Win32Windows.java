@@ -1,136 +1,82 @@
 package dev.windowscraft.client.capture;
 
-import java.lang.foreign.Arena;
-import java.lang.foreign.FunctionDescriptor;
-import java.lang.foreign.Linker;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.SymbolLookup;
-import java.lang.foreign.ValueLayout;
-import java.lang.invoke.MethodHandle;
+import com.sun.jna.Function;
+import com.sun.jna.Memory;
+import com.sun.jna.Native;
+import com.sun.jna.NativeLibrary;
+import com.sun.jna.Pointer;
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * Lists visible top-level windows by calling user32 and dwmapi through FFM directly.
- * No native DLL is involved, so this works without the capture library.
- */
+/** Lists visible top-level windows by calling user32 and dwmapi through JNA. */
 public final class Win32Windows {
-	/** One visible window. hwnd is the raw HWND value. */
-	public record Info(long hwnd, String title) {
-	}
+	public record Info(long hwnd, String title) { }
 
 	private static final int GW_HWNDNEXT = 2;
 	private static final int DWMWA_CLOAKED = 14;
 	private static final String EXCLUDED_TITLE = "Program Manager";
-
-	private static MethodHandle getTopWindow;
-	private static MethodHandle getWindow;
-	private static MethodHandle isWindowVisible;
-	private static MethodHandle getWindowTextLength;
-	private static MethodHandle getWindowText;
-	private static MethodHandle getWindowThreadProcessId;
-	private static MethodHandle dwmGetWindowAttribute;
+	private static Function getTopWindow;
+	private static Function getWindow;
+	private static Function isWindowVisible;
+	private static Function getWindowTextLength;
+	private static Function getWindowText;
+	private static Function getWindowThreadProcessId;
+	private static Function dwmGetWindowAttribute;
 	private static boolean bound;
 
-	private Win32Windows() {
-	}
+	private Win32Windows() { }
 
-	/**
-	 * Visible, non-cloaked top-level windows with a title. Windows owned by this process
-	 * (the Minecraft window) are skipped.
-	 */
 	public static synchronized List<Info> visibleTopLevel() {
 		bind();
-
 		long ownPid = ProcessHandle.current().pid();
 		List<Info> result = new ArrayList<>();
-
-		try (Arena arena = Arena.ofConfined()) {
-			MemorySegment scratch = arena.allocate(8, 8);
-			MemorySegment hwnd = (MemorySegment) getTopWindow.invokeExact(MemorySegment.NULL);
-
-			while (hwnd.address() != 0) {
-				Info info = describe(arena, scratch, hwnd, ownPid);
-				if (info != null) {
-					result.add(info);
-				}
-				hwnd = (MemorySegment) getWindow.invokeExact(hwnd, GW_HWNDNEXT);
-			}
-		} catch (Throwable t) {
-			throw new IllegalStateException("Window enumeration failed", t);
+		Memory scratch = new Memory(8);
+		Pointer hwnd = getTopWindow.invokePointer(new Object[] {Pointer.NULL});
+		while (hwnd != null && Pointer.nativeValue(hwnd) != 0L) {
+			Info info = describe(scratch, hwnd, ownPid);
+			if (info != null) result.add(info);
+			hwnd = getWindow.invokePointer(new Object[] {hwnd, GW_HWNDNEXT});
 		}
-
+		scratch.close();
 		return result;
 	}
 
-	private static Info describe(Arena arena, MemorySegment scratch, MemorySegment hwnd, long ownPid) throws Throwable {
-		int visible = (int) isWindowVisible.invokeExact(hwnd);
-		if (visible == 0) {
-			return null;
-		}
+	private static Info describe(Memory scratch, Pointer hwnd, long ownPid) {
+		if (isWindowVisible.invokeInt(new Object[] {hwnd}) == 0) return null;
+		scratch.clear();
+		int threadId = getWindowThreadProcessId.invokeInt(new Object[] {hwnd, scratch});
+		int pid = scratch.getInt(0);
+		if ((Integer.toUnsignedLong(pid) == ownPid) || threadId == 0) return null;
 
-		scratch.set(ValueLayout.JAVA_INT, 0, 0);
-		int threadId = (int) getWindowThreadProcessId.invokeExact(hwnd, scratch);
-		int pid = scratch.get(ValueLayout.JAVA_INT, 0);
-		if (pid == ownPid || threadId == 0) {
-			return null;
-		}
+		scratch.clear();
+		int hr = dwmGetWindowAttribute.invokeInt(new Object[] {hwnd, DWMWA_CLOAKED, scratch, 4});
+		if (hr == 0 && scratch.getInt(0) != 0) return null;
 
-		scratch.set(ValueLayout.JAVA_INT, 0, 0);
-		int hr = (int) dwmGetWindowAttribute.invokeExact(hwnd, DWMWA_CLOAKED, scratch, 4);
-		if (hr == 0 && scratch.get(ValueLayout.JAVA_INT, 0) != 0) {
-			return null;
-		}
-
-		int length = (int) getWindowTextLength.invokeExact(hwnd);
-		if (length <= 0) {
-			return null;
-		}
-
-		MemorySegment buffer = arena.allocate((long) (length + 1) * 2, 2);
-		int copied = (int) getWindowText.invokeExact(hwnd, buffer, length + 1);
+		int length = getWindowTextLength.invokeInt(new Object[] {hwnd});
+		if (length <= 0) return null;
+		Memory buffer = new Memory((long) (length + 1) * Native.WCHAR_SIZE);
+		int copied = getWindowText.invokeInt(new Object[] {hwnd, buffer, length + 1});
 		if (copied <= 0) {
+			buffer.close();
 			return null;
 		}
-
-		char[] chars = buffer.asSlice(0, (long) copied * 2).toArray(ValueLayout.JAVA_CHAR);
-		String title = new String(chars);
-		if (title.isBlank() || EXCLUDED_TITLE.equals(title)) {
-			return null;
-		}
-
-		return new Info(hwnd.address(), title);
+		String title = buffer.getWideString(0);
+		buffer.close();
+		if (title.isBlank() || EXCLUDED_TITLE.equals(title)) return null;
+		return new Info(Pointer.nativeValue(hwnd), title);
 	}
 
 	private static void bind() {
-		if (bound) {
-			return;
-		}
-
-		Arena arena = Arena.global();
-		SymbolLookup user32 = SymbolLookup.libraryLookup("user32.dll", arena);
-		SymbolLookup dwmapi = SymbolLookup.libraryLookup("dwmapi.dll", arena);
-		Linker linker = Linker.nativeLinker();
-
-		getTopWindow = linker.downcallHandle(find(user32, "GetTopWindow"),
-				FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS));
-		getWindow = linker.downcallHandle(find(user32, "GetWindow"),
-				FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
-		isWindowVisible = linker.downcallHandle(find(user32, "IsWindowVisible"),
-				FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
-		getWindowTextLength = linker.downcallHandle(find(user32, "GetWindowTextLengthW"),
-				FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
-		getWindowText = linker.downcallHandle(find(user32, "GetWindowTextW"),
-				FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
-		getWindowThreadProcessId = linker.downcallHandle(find(user32, "GetWindowThreadProcessId"),
-				FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
-		dwmGetWindowAttribute = linker.downcallHandle(find(dwmapi, "DwmGetWindowAttribute"),
-				FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
-
+		if (bound) return;
+		NativeLibrary user32 = NativeLibrary.getInstance("user32");
+		NativeLibrary dwmapi = NativeLibrary.getInstance("dwmapi");
+		getTopWindow = user32.getFunction("GetTopWindow");
+		getWindow = user32.getFunction("GetWindow");
+		isWindowVisible = user32.getFunction("IsWindowVisible");
+		getWindowTextLength = user32.getFunction("GetWindowTextLengthW");
+		getWindowText = user32.getFunction("GetWindowTextW");
+		getWindowThreadProcessId = user32.getFunction("GetWindowThreadProcessId");
+		dwmGetWindowAttribute = dwmapi.getFunction("DwmGetWindowAttribute");
 		bound = true;
-	}
-
-	private static MemorySegment find(SymbolLookup lookup, String name) {
-		return lookup.find(name).orElseThrow(() -> new IllegalStateException("Missing Win32 symbol " + name));
 	}
 }

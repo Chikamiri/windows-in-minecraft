@@ -5,10 +5,9 @@ import dev.windowscraft.client.capture.NativeCapture;
 import dev.windowscraft.client.capture.NativeCaptureWorker;
 import dev.windowscraft.client.capture.CaptureTransferMode;
 import dev.windowscraft.client.capture.Win32Input;
+import com.sun.jna.Memory;
+import com.sun.jna.Pointer;
 import java.io.IOException;
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.nio.ByteBuffer;
 import java.util.Optional;
 import java.util.concurrent.ScheduledFuture;
@@ -31,9 +30,9 @@ public final class NativeWindowBackend implements WindowBackend {
 
 	private final String title;
 	private final long hwnd;
-	private final MemorySegment session;
-	private final MemorySegment sizeSlots;
-	private final MemorySegment debugStatsSlots;
+	private final Pointer session;
+	private final Memory sizeSlots;
+	private final Memory debugStatsSlots;
 	private final FrameMailbox frames = new FrameMailbox(FALLBACK_WIDTH, FALLBACK_HEIGHT);
 	private final ScheduledFuture<?> captureTask;
 	private volatile boolean gpuInterop;
@@ -61,14 +60,14 @@ public final class NativeWindowBackend implements WindowBackend {
 	private int lastMotionX = -1;
 	private int lastMotionY = -1;
 
-	private NativeWindowBackend(String title, long hwnd, MemorySegment session,
+	private NativeWindowBackend(String title, long hwnd, Pointer session,
 			boolean gpuInterop, long[] gpuSharedHandles, int gpuWidth, int gpuHeight) {
 		this.title = title;
 		this.hwnd = hwnd;
 		this.session = session;
 		// Native size output slots. They are accessed only by the capture worker.
-		this.sizeSlots = Arena.ofAuto().allocate(8, 4);
-		this.debugStatsSlots = Arena.ofAuto().allocate(24, 8);
+		this.sizeSlots = new Memory(8);
+		this.debugStatsSlots = new Memory(24);
 		this.gpuInterop = gpuInterop;
 		this.gpuSharedHandles = gpuSharedHandles;
 		this.gpuWidth = gpuWidth;
@@ -87,28 +86,31 @@ public final class NativeWindowBackend implements WindowBackend {
 			CaptureTransferMode requestedMode = CaptureTransferMode.current();
 			Object[] opened = NativeCaptureWorker.call(() -> {
 				NativeCapture.ensureReady();
-				MemorySegment session = NativeCapture.openWindow(MemorySegment.ofAddress(hwnd), requestedMode == CaptureTransferMode.GPU_INTEROP);
-				if (session.address() == 0 || requestedMode != CaptureTransferMode.GPU_INTEROP) {
+				Pointer session = NativeCapture.openWindow(Pointer.createConstant(hwnd), requestedMode == CaptureTransferMode.GPU_INTEROP);
+				if (session == null || Pointer.nativeValue(session) == 0L || requestedMode != CaptureTransferMode.GPU_INTEROP) {
 					return new Object[] { session, null, 0, 0 };
 				}
 				try {
 					long[] handles = new long[GPU_BUFFER_COUNT];
 					for (int i = 0; i < handles.length; i++) {
-						handles[i] = NativeCapture.gpuSharedHandle(session, i).address();
+						handles[i] = Pointer.nativeValue(NativeCapture.gpuSharedHandle(session, i));
 						if (handles[i] == 0L) throw new IllegalStateException("Native GPU slot handle query failed");
 					}
-					MemorySegment dims = Arena.ofAuto().allocate(8, 4);
-					if (!NativeCapture.gpuSize(session, dims, dims.asSlice(4))) {
+					Memory dims = new Memory(8);
+					if (!NativeCapture.gpuSize(session, dims, dims.share(4))) {
 						throw new IllegalStateException("Native GPU texture size query failed");
 					}
-					return new Object[] { session, handles, dims.get(ValueLayout.JAVA_INT, 0), dims.get(ValueLayout.JAVA_INT, 4) };
+					int width = dims.getInt(0);
+					int height = dims.getInt(4);
+					dims.close();
+					return new Object[] { session, handles, width, height };
 				} catch (RuntimeException | Error e) {
 					NativeCapture.closeWindow(session);
 					throw e;
 				}
 			});
-			MemorySegment session = (MemorySegment) opened[0];
-			if (session.address() == 0) {
+			Pointer session = (Pointer) opened[0];
+			if (session == null || Pointer.nativeValue(session) == 0L) {
 				return Optional.empty();
 			}
 			long[] handles = (long[]) opened[1];
@@ -199,9 +201,9 @@ public final class NativeWindowBackend implements WindowBackend {
 			if (produced) {
 				pollProduced.incrementAndGet();
 			}
-			if (produced && NativeCapture.getSize(session, sizeSlots, sizeSlots.asSlice(4))) {
-				int w = sizeSlots.get(ValueLayout.JAVA_INT, 0);
-				int h = sizeSlots.get(ValueLayout.JAVA_INT, 4);
+			if (produced && NativeCapture.getSize(session, sizeSlots, sizeSlots.share(4))) {
+				int w = sizeSlots.getInt(0);
+				int h = sizeSlots.getInt(4);
 				if (w > 0 && h > 0) {
 					sourceSize = new SourceSize(w, h);
 				}
@@ -221,7 +223,7 @@ public final class NativeWindowBackend implements WindowBackend {
 
 			frame.pixels.clear();
 			long expectedBytes = (long) frame.width * frame.height * 4;
-			long written = NativeCapture.copyRgbaScaled(session, MemorySegment.ofBuffer(frame.pixels),
+			long written = NativeCapture.copyRgbaScaled(session, frame.pixels,
 					frame.pixels.capacity(), frame.width, frame.height);
 			if (written != expectedBytes) {
 				copyFailed.incrementAndGet();
@@ -243,7 +245,7 @@ public final class NativeWindowBackend implements WindowBackend {
 				frames.release(frame);
 			}
 			if (calls % 120 == 0) {
-				NativeCapture.getDebugStats(session, debugStatsSlots, debugStatsSlots.asSlice(8), debugStatsSlots.asSlice(16));
+				NativeCapture.getDebugStats(session, debugStatsSlots, debugStatsSlots.share(8), debugStatsSlots.share(16));
 				SourceSize source = sourceSize;
 				OutputSize output = outputSize();
 				System.out.println("[Wincraft capture] '" + title + "' polls=" + calls
@@ -252,9 +254,9 @@ public final class NativeWindowBackend implements WindowBackend {
 						+ " copyFailed=" + copyFailed.get()
 						+ " published=" + publishedFrames.get()
 						+ " poolStarved=" + poolStarved.get()
-						+ " wgcFrames=" + debugStatsSlots.get(ValueLayout.JAVA_LONG, 0)
-						+ " mappedFrames=" + debugStatsSlots.get(ValueLayout.JAVA_LONG, 8)
-						+ " mapFailures=" + debugStatsSlots.get(ValueLayout.JAVA_LONG, 16)
+						+ " wgcFrames=" + debugStatsSlots.getLong(0)
+						+ " mappedFrames=" + debugStatsSlots.getLong(8)
+						+ " mapFailures=" + debugStatsSlots.getLong(16)
 						+ " source=" + source.width + "x" + source.height
 						+ " output=" + output.width + "x" + output.height
 						+ " freeBuffers=" + frames.freeBufferCount()
@@ -388,6 +390,9 @@ public final class NativeWindowBackend implements WindowBackend {
 			throw e;
 		} catch (Exception e) {
 			throw new IllegalStateException("Could not close native capture session", e);
+		} finally {
+			sizeSlots.close();
+			debugStatsSlots.close();
 		}
 	}
 

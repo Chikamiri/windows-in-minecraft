@@ -3,14 +3,14 @@ package dev.windowscraft.client.capture;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import net.fabricmc.loader.api.FabricLoader;
 
 /** Persistent transfer choice. GPU interop is experimental and falls back per-window. */
 public enum CaptureTransferMode {
 	CPU,
 	GPU_INTEROP;
 
-	private static final Path CONFIG = FabricLoader.getInstance().getConfigDir().resolve("windowscraft.properties");
+	private static final Path CONFIG = Path.of(System.getProperty("windowscraft.configDir", "config"))
+			.resolve("windowscraft.properties");
 	private static volatile CaptureTransferMode current = load();
 
 	public static CaptureTransferMode current() {

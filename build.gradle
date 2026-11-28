@@ -1,5 +1,5 @@
 plugins {
-	id 'net.fabricmc.fabric-loom' version "${loom_version}"
+	id 'net.fabricmc.fabric-loom-remap' version "${loom_version}"
 }
 
 repositories {
@@ -8,7 +8,8 @@ repositories {
 
 loom {
 	splitEnvironmentSourceSets()
-
+	sourceSets.main.java.srcDir 'src/fabric/main/java'
+	sourceSets.client.java.srcDir 'src/fabric/client/java'
 	mods {
 		"windowscraft" {
 			sourceSet sourceSets.main
@@ -19,17 +20,19 @@ loom {
 	runs {
 		client {
 			// This is a debug world so we can test the mod quicker.
-			programArgs '--quickPlaySingleplayer', 'New World'
-			// FFM calls into native code (capture DLL, user32) need this on Java 25.
-			vmArgs '--enable-native-access=ALL-UNNAMED'
+			programArgs '--quickPlaySingleplayer', 'New World 1.20.1'
 		}
 	}
 }
 
 dependencies {
 	minecraft "com.mojang:minecraft:${project.minecraft_version}"
-	implementation "net.fabricmc:fabric-loader:${project.loader_version}"
-	implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+	mappings loom.officialMojangMappings()
+	modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+	modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+	modImplementation "net.fabricmc:sponge-mixin:0.15.5+mixin.0.8.7"
+	implementation "net.java.dev.jna:jna:${project.jna_version}"
+	include "net.java.dev.jna:jna:${project.jna_version}"
 }
 
 // ---------------------------------------------------------------------------
@@ -79,13 +82,21 @@ tasks.matching { it.name == 'sourcesJar' }.configureEach {
 }
 
 tasks.withType(JavaCompile).configureEach {
-	it.options.release = 25
+	it.options.release = 17
 }
 
 java {
 	withSourcesJar()
-	sourceCompatibility = JavaVersion.VERSION_25
-	targetCompatibility = JavaVersion.VERSION_25
+	sourceCompatibility = JavaVersion.VERSION_17
+	targetCompatibility = JavaVersion.VERSION_17
+}
+
+// Keep Loom's Minecraft run tasks on the Java 17 runtime required by this target,
+// even when Gradle itself is launched with a newer JDK.
+tasks.withType(net.fabricmc.loom.task.AbstractRunTask).configureEach {
+	javaLauncher = javaToolchains.launcherFor {
+		languageVersion = JavaLanguageVersion.of(17)
+	}
 }
 
 processResources {

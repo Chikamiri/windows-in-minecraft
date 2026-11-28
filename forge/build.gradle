@@ -1,0 +1,123 @@
+buildscript {
+	repositories {
+		maven { url = 'https://maven.minecraftforge.net' }
+		maven { url = 'https://repo.spongepowered.org/repository/maven-public/' }
+		mavenCentral()
+	}
+	dependencies {
+		classpath 'net.minecraftforge.gradle:ForgeGradle:6.0.36'
+		classpath 'org.spongepowered:mixingradle:0.7-SNAPSHOT'
+	}
+}
+
+apply plugin: 'net.minecraftforge.gradle'
+apply plugin: 'org.spongepowered.mixin'
+apply plugin: 'java'
+
+jarJar.enable()
+
+version = mod_version
+group = mod_group
+base {
+	archivesName = 'windowscraft-forge'
+}
+
+java {
+	toolchain.languageVersion = JavaLanguageVersion.of(17)
+	withSourcesJar()
+}
+
+minecraft {
+	mappings channel: 'official', version: minecraft_version
+	copyIdeResources = true
+
+	runs {
+		client {
+			workingDirectory project.file('run')
+			property 'forge.logging.console.level', 'info'
+			mods {
+				windowscraft { source sourceSets.main }
+			}
+		}
+	}
+}
+
+sourceSets.main.java.srcDirs += ['../src/main/java', '../src/client/java']
+sourceSets.main.resources.srcDirs += ['../src/main/resources', '../src/client/resources']
+sourceSets.main.resources.exclude 'fabric.mod.json'
+
+repositories {
+	maven { url = 'https://maven.minecraftforge.net' }
+	mavenCentral()
+	maven { url = 'https://repo.spongepowered.org/repository/maven-public/' }
+}
+
+configurations.configureEach {
+	resolutionStrategy.eachDependency { details ->
+		if (details.requested.group == 'org.lwjgl') {
+			details.useVersion lwjgl_version
+			details.because 'WindowsCraft targets the Minecraft 1.20.1 LWJGL runtime'
+		}
+	}
+}
+
+dependencies {
+	minecraft "net.minecraftforge:forge:${minecraft_version}-${forge_version}"
+	implementation 'net.java.dev.jna:jna:5.17.0'
+	jarJar(group: 'net.java.dev.jna', name: 'jna', version: '[5.17.0,5.18.0)') {
+		jarJar.pin(it, '5.17.0')
+	}
+	compileOnly 'org.spongepowered:mixin:0.8.5'
+	annotationProcessor 'org.spongepowered:mixin:0.8.5:processor'
+}
+
+mixin {
+	add sourceSets.main, 'windowscraft.refmap.json'
+	config 'windowscraft.forge.mixins.json'
+	defaultObfuscationEnv 'searge'
+}
+
+def nativeSourceDir = file('../native')
+def nativeOutputDir = layout.buildDirectory.dir('generated/windowscraft-natives')
+
+tasks.register('configureNative', Exec) {
+	group = 'build native'
+	workingDir = nativeSourceDir
+	commandLine 'cmake', '-S', '.', '-B', 'build', '-G', 'Visual Studio 18 2026', '-A', 'x64'
+}
+
+tasks.register('buildNative', Exec) {
+	group = 'build native'
+	dependsOn 'configureNative'
+	workingDir = nativeSourceDir
+	commandLine 'cmake', '--build', 'build', '--config', 'Release', '--parallel'
+}
+
+tasks.register('copyNativeDll', Copy) {
+	dependsOn 'buildNative'
+	from file('../native/build/Release/windowscraft_native.dll')
+	into nativeOutputDir.map { it.dir('natives/windows-x64') }
+}
+
+sourceSets.main.resources.srcDir(nativeOutputDir)
+tasks.named('processResources') {
+	dependsOn 'copyNativeDll', 'compileJava'
+	from(layout.buildDirectory.file('tmp/compileJava/windowscraft.refmap.json'))
+}
+
+tasks.withType(JavaCompile).configureEach {
+	options.release = 17
+	options.encoding = 'UTF-8'
+}
+
+jar {
+	manifest.attributes([
+		'MixinConfigs': 'windowscraft.forge.mixins.json'
+	])
+	finalizedBy 'reobfJar'
+}
+
+tasks.named('processResources') {
+	inputs.property 'version', project.version
+	filesMatching('META-INF/mods.toml') { expand version: project.version }
+}

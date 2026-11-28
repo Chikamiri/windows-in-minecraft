@@ -5,7 +5,7 @@ import dev.windowscraft.client.backend.WindowBackend;
 import dev.windowscraft.client.backend.NativeWindowBackend;
 import dev.windowscraft.client.render.WindowTexture;
 import net.minecraft.client.Minecraft;
-import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.phys.Vec3;
 import org.jetbrains.annotations.Nullable;
 
@@ -26,7 +26,7 @@ public final class WindowInstance {
 
 	private final WindowBackend backend;
 	private final WindowTexture texture;
-	private final Identifier textureId;
+	private final ResourceLocation textureId;
 
 	private Vec3 pivot;
 	private Vec3 normal;
@@ -41,7 +41,7 @@ public final class WindowInstance {
 		this.down = down;
 		this.width = backend.width();
 		this.height = backend.height();
-		this.textureId = Identifier.fromNamespaceAndPath(WindowsCraft.MOD_ID, "window/" + (nextId++));
+		this.textureId = new ResourceLocation(WindowsCraft.MOD_ID, "window/" + (nextId++));
 		WindowTexture created;
 		if (backend instanceof NativeWindowBackend nativeBackend && nativeBackend.usesGpuInterop()) {
 			try {
@@ -68,7 +68,7 @@ public final class WindowInstance {
 		return texture;
 	}
 
-	public Identifier textureId() {
+	public ResourceLocation textureId() {
 		return textureId;
 	}
 

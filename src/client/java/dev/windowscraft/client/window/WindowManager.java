@@ -8,7 +8,6 @@ import dev.windowscraft.client.backend.WindowBackend;
 import dev.windowscraft.client.render.WindowRenderer;
 import java.util.ArrayList;
 import java.util.List;
-import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderContext;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
@@ -62,9 +61,9 @@ public final class WindowManager {
 
 	/** Places a new window in front of the camera, facing the viewer. */
 	public WindowInstance spawn(WindowBackend backend, Camera camera) {
-		Vec3 eye = camera.position();
-		Vec3 look = new Vec3(camera.forwardVector());
-		Vec3 up = new Vec3(camera.upVector());
+		Vec3 eye = camera.getPosition();
+		Vec3 look = new Vec3(camera.getLookVector());
+		Vec3 up = new Vec3(camera.getUpVector());
 
 		Vec3 center = eye.add(look.scale(SPAWN_DISTANCE));
 		WindowInstance window = new WindowInstance(backend, center, look.reverse(), up.reverse());
@@ -105,21 +104,19 @@ public final class WindowManager {
 		}
 	}
 
-	/** Runs during the level's collect-submits phase. Submits one quad pair per window. */
-	public void submit(LevelRenderContext ctx) {
+	/** Draws every panel from the loader's world-render callback. */
+	public void render(PoseStack poseStack, Vec3 cameraPos) {
 		if (windows.isEmpty()) {
 			return;
 		}
-
-		Vec3 cameraPos = ctx.levelState().cameraRenderState.pos;
-		PoseStack poseStack = ctx.poseStack();
 
 		for (WindowInstance window : windows) {
 			if (window.texture().isGpuInterop() && !window.texture().isGpuLocked()) continue;
 			Vec3 rel = window.origin().subtract(cameraPos);
 			poseStack.pushPose();
 			poseStack.translate(rel.x, rel.y, rel.z);
-			WindowRenderer.submit(ctx.submitNodeCollector(), poseStack, window.textureId(), Vec3.ZERO, window.spanX(), window.spanY());
+			WindowRenderer.render(poseStack, window.texture(), Vec3.ZERO,
+					window.spanX(), window.spanY(), window.normal());
 			poseStack.popPose();
 		}
 	}
@@ -130,8 +127,8 @@ public final class WindowManager {
 	 */
 	public void updatePointer(Minecraft minecraft, @Nullable HitResult vanillaHit) {
 		Camera camera = minecraft.gameRenderer.getMainCamera();
-		Vec3 eye = camera.position();
-		Vec3 look = new Vec3(camera.forwardVector());
+		Vec3 eye = camera.getPosition();
+		Vec3 look = new Vec3(camera.getLookVector());
 
 		if (grab != null) {
 			updateGrab(eye, look);
@@ -139,7 +136,7 @@ public final class WindowManager {
 
 		hovered = null;
 		if (grab == null && minecraft.screen == null && minecraft.player != null) {
-			hovered = findHover(eye, look, vanillaHit, minecraft.player.blockInteractionRange());
+			hovered = findHover(eye, look, vanillaHit, minecraft.gameMode.getPickRange());
 		}
 
 		overridePick = hovered != null || grab != null;
@@ -178,7 +175,7 @@ public final class WindowManager {
 			int y = (int) Math.floor(hovered.y());
 
 			if (button == GLFW.GLFW_MOUSE_BUTTON_RIGHT) {
-				boolean resize = InputConstants.isKeyDown(minecraft.getWindow(), GLFW.GLFW_KEY_LEFT_CONTROL);
+				boolean resize = InputConstants.isKeyDown(minecraft.getWindow().getWindow(), GLFW.GLFW_KEY_LEFT_CONTROL);
 				grab = resize ? Grab.resize(window, button, hovered.x(), hovered.y()) : Grab.move(window, button, window.pivot().subtract(hovered.world()));
 				return true;
 			}
@@ -206,13 +203,18 @@ public final class WindowManager {
 		return false;
 	}
 
-	/** Closes the window under the crosshair, if any. */
-	public void closeHovered() {
+	/** Rechecks the current view and closes the panel under the crosshair, if any. */
+	public boolean closeHovered(Minecraft minecraft) {
+		if (minecraft.player == null || minecraft.level == null || minecraft.screen != null) {
+			return false;
+		}
+		updatePointer(minecraft, minecraft.hitResult);
 		if (hovered == null) {
-			return;
+			return false;
 		}
 		remove(hovered.window());
 		hovered = null;
+		return true;
 	}
 
 	/** Closes every window. Called on disconnect and client stop. */

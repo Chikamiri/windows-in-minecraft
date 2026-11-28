@@ -1,0 +1,16 @@
+{
+	"required": true,
+	"minVersion": "0.8.5",
+	"package": "dev.windowscraft.client.mixin",
+	"compatibilityLevel": "JAVA_17",
+	"refmap": "windowscraft.refmap.json",
+	"plugin": "dev.windowscraft.forge.ForgeClientMixinPlugin",
+	"mixins": [
+		"MinecraftMixin",
+		"KeyboardHandlerMixin",
+		"MouseHandlerMixin"
+	],
+	"injectors": {
+		"defaultRequire": 1
+	}
+}

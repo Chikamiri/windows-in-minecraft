@@ -11,18 +11,18 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.network.chat.Component;
-import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceLocation;
 
 /**
  * Launcher opened with V. Lists test patterns and the visible desktop windows.
  * Selecting an entry places it in front of the player.
  *
- * Desktop windows are listed when the screen opens. Apps are not launched from here yet.
+ * Desktop windows are listed when the screen opens. Apps are not launched from
+ * here yet.
  */
 public final class AppLauncherScreen extends Screen {
 	private static final int BUTTON_WIDTH = 220;
@@ -80,7 +80,8 @@ public final class AppLauncherScreen extends Screen {
 		page = Math.max(0, Math.min(page, pageCount() - 1));
 		int top = top();
 		int left = left();
-		String transferLabel = "New windows: " + (CaptureTransferMode.current() == CaptureTransferMode.CPU ? "CPU transfer" : "GPU interop");
+		String transferLabel = "New windows: "
+				+ (CaptureTransferMode.current() == CaptureTransferMode.CPU ? "CPU transfer" : "GPU interop");
 		addRenderableWidget(Button.builder(Component.literal(transferLabel), (button) -> {
 			CaptureTransferMode.cycle();
 			buildWidgets();
@@ -118,8 +119,8 @@ public final class AppLauncherScreen extends Screen {
 	}
 
 	@Override
-	public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTicks) {
-		super.extractRenderState(graphics, mouseX, mouseY, partialTicks);
+	public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTicks) {
+		super.render(graphics, mouseX, mouseY, partialTicks);
 
 		int top = top();
 		int left = left();
@@ -131,15 +132,16 @@ public final class AppLauncherScreen extends Screen {
 
 			LauncherEntry entry = entries.get(index);
 			int y = top + i * ROW_HEIGHT + (BUTTON_HEIGHT - ICON_SIZE) / 2;
-			graphics.blit(RenderPipelines.GUI_TEXTURED, entry.icon(), left - ICON_SIZE - 6, y, 0, 0, ICON_SIZE, ICON_SIZE, ICON_SIZE, ICON_SIZE);
+			graphics.blit(entry.icon(), left - ICON_SIZE - 6, y, 0, 0, ICON_SIZE, ICON_SIZE, ICON_SIZE, ICON_SIZE);
 		}
 
 		int navY = top + PAGE_SIZE * ROW_HEIGHT + 4 + (BUTTON_HEIGHT - font.lineHeight) / 2;
 		String pageText = "Page " + (page + 1) + " / " + pageCount();
-		graphics.text(font, Component.literal(pageText), width / 2 - font.width(pageText) / 2, navY, 0xFFFFFFFF);
+		graphics.drawString(font, Component.literal(pageText), width / 2 - font.width(pageText) / 2, navY, 0xFFFFFFFF);
 
 		if (!status.isEmpty()) {
-			graphics.text(font, Component.literal(status), width / 2 - font.width(status) / 2, height - 20, 0xFFFF5555);
+			graphics.drawString(font, Component.literal(status), width / 2 - font.width(status) / 2, height - 20,
+					0xFFFF5555);
 		}
 	}
 
@@ -169,20 +171,24 @@ public final class AppLauncherScreen extends Screen {
 		return false;
 	}
 
-	private static Identifier block(String name) {
-		return Identifier.withDefaultNamespace("textures/block/" + name + ".png");
+	private static ResourceLocation block(String name) {
+		return new ResourceLocation("minecraft", "textures/block/" + name + ".png");
 	}
 
-	/** Creates a backend on demand, so a failed capture is reported when the entry is picked. */
+	/**
+	 * Creates a backend on demand, so a failed capture is reported when the entry
+	 * is picked.
+	 */
 	@FunctionalInterface
 	private interface BackendOpener {
 		Optional<WindowBackend> open() throws Exception;
 	}
 
-	private record LauncherEntry(String name, Identifier icon, BackendOpener opener) {
+	private record LauncherEntry(String name, ResourceLocation icon, BackendOpener opener) {
 
 		static LauncherEntry placeholder(String name, String block, int width, int height) {
-			return new LauncherEntry(name, block(block), () -> Optional.of(new TestPatternBackend(name, width, height)));
+			return new LauncherEntry(name, block(block),
+					() -> Optional.of(new TestPatternBackend(name, width, height)));
 		}
 
 		static LauncherEntry desktopWindow(Win32Windows.Info info) {
